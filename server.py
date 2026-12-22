@@ -32,7 +32,7 @@ load_dotenv()
 from learner_store import (  # noqa: E402
     account_exists, add_learning_note, complete_course, create_account, erase_account, get_course,
     get_learning_record, get_profile, init_db, memory_summary, record_assessment,
-    save_course, set_learning_style, update_password, update_profile, verify_login,
+    save_course, set_learning_style, update_profile,
 )
 from pipeline import generate_course, grade_assignment, infer_learning_style, plan  # noqa: E402
 from retriever import HybridRetriever  # noqa: E402
@@ -40,14 +40,19 @@ from retriever import HybridRetriever  # noqa: E402
 BASE = pathlib.Path(__file__).parent
 DATA_DIR = BASE / "data"
 LEVELS = ["beginner", "intermediate", "advanced"]
-PROVIDERS = ["gemini", "anthropic", "openai"]
-DEFAULT_MODELS = {"gemini": "gemini-3.6-flash", "anthropic": "claude-sonnet-5-5", "openai": "gpt-4o"}
+PROVIDERS = ["gemini", "nvidia", "anthropic", "openai"]
+DEFAULT_MODELS = {
+    "gemini": "gemini-3.6-flash",
+    "nvidia": "openai/gpt-oss-20b",
+    "anthropic": "claude-sonnet-5-5",
+    "openai": "gpt-4o",
+}
 
 app = FastAPI(
     title="Pxplore API",
     description="Recommends a Microsoft Learn module, then generates a personalised course with an LLM. "
                 "Most endpoints return HTML pages and accept form posts; /health returns JSON. "
-                "Endpoints tagged 'Learner' need a logged-in session cookie (use /login first).",
+                "There is no login: a single local learner account is created and signed in automatically.",
     version="1.0.0",
 )
 
@@ -79,12 +84,20 @@ def get_retriever(path):
 def default_provider():
     if os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"):
         return "gemini"
-    return "anthropic" if os.getenv("ANTHROPIC_API_KEY") else "openai"
+    if os.getenv("NVIDIA_API_KEY"):
+        return "nvidia"
+    if os.getenv("ANTHROPIC_API_KEY"):
+        return "anthropic"
+    return "openai"
 
 
 def llm_kw(session):
     provider = session.get("provider") or default_provider()
-    model = session.get("model") or os.getenv("PX_MODEL") or DEFAULT_MODELS[provider]
+    # A model selected for another provider (or saved by an older version) must
+    # not be sent to this provider; use its configured default instead.
+    saved_model = session.get("model") if session.get("model_provider") == provider else None
+    model = (saved_model or os.getenv(f"{provider.upper()}_MODEL")
+             or os.getenv("PX_MODEL") or DEFAULT_MODELS[provider])
     return {"provider": provider, "model": model}
 
 
@@ -181,23 +194,28 @@ def render(request: Request, name: str, **ctx):
     return templates.TemplateResponse(request, name, ctx)
 
 
-# ---------- login protection ----------
+# ---------- automatic sign-in (no login / setup pages) ----------
 
-class LoginRequired(Exception):
-    pass
+DEFAULT_USERNAME = "learner"
+DEFAULT_DISPLAY_NAME = "Learner"
 
 
-def require_login(request: Request):
+def auto_login(request: Request):
+    """Make sure the single local learner account exists and is attached to this session.
+
+    Runs before every learner page. If a profile already exists in data/student_memory.db it is reused
+    (so existing data is kept); otherwise a default one is created with a random, never-shown password.
+    """
+    if not account_exists():
+        try:
+            create_account(DEFAULT_USERNAME, DEFAULT_DISPLAY_NAME, secrets.token_urlsafe(24))
+        except ValueError:  # another request created it first
+            pass
     if "user" not in request.session:
-        raise LoginRequired()
+        request.session["user"] = {"id": 1, "username": DEFAULT_USERNAME}  # the app has exactly one account (id=1)
 
 
-@app.exception_handler(LoginRequired)
-def _redirect_to_login(request: Request, exc: LoginRequired):
-    return redirect(url_for("login"))
-
-
-LOGIN = [Depends(require_login)]
+LOGIN = [Depends(auto_login)]
 
 
 def build_graph_data(profile_data, learning_record):
@@ -293,71 +311,16 @@ def build_graph_data(profile_data, learning_record):
     return graph_data
 
 
-# ---------- landing + auth ----------
+# ---------- entry ----------
 
-@app.get("/", response_class=HTMLResponse, name="home", tags=["Public"], summary="Landing page")
-def home(request: Request):
-    return render(request, "index.html", app_url=url_for("learn"))
+@app.get("/", name="home", tags=["Public"], summary="Go straight to the Learn page")
+def home():
+    return redirect(url_for("learn"))
 
 
 @app.get("/health", name="health", tags=["Public"], summary="Health check")
 def health():
     return {"status": "ok"}
-
-
-@app.get("/setup", response_class=HTMLResponse, name="setup", tags=["Auth"],
-         summary="Account setup page")
-def setup_page(request: Request):
-    if account_exists():
-        return redirect(url_for("login"))
-    return render(request, "auth.html", mode="setup", levels=LEVELS)
-
-
-@app.post("/setup", response_class=HTMLResponse, name="setup", tags=["Auth"],
-          summary="Create the local learner account and profile")
-def setup_submit(request: Request, username: str = Form(...), display_name: str = Form(...),
-                 password: str = Form(...), confirm: str = Form(...), long_goal: str = Form(""),
-                 short_goal: str = Form(""), level: str = Form("beginner")):
-    if account_exists():
-        return redirect(url_for("login"))
-    if password != confirm:
-        flash(request, "The passwords do not match.", "error")
-    else:
-        try:
-            create_account(username, display_name, password)
-            update_profile(display_name, long_goal, short_goal, level)
-            u = verify_login(username, password)
-            request.session["user"] = {"id": u["id"], "username": u["username"]}
-            return redirect(url_for("learn"))
-        except Exception as exc:
-            flash(request, str(exc), "error")
-    return render(request, "auth.html", mode="setup", levels=LEVELS)
-
-
-@app.get("/login", response_class=HTMLResponse, name="login", tags=["Auth"], summary="Login page")
-def login_page(request: Request):
-    if not account_exists():
-        return redirect(url_for("setup"))
-    return render(request, "auth.html", mode="login")
-
-
-@app.post("/login", response_class=HTMLResponse, name="login", tags=["Auth"],
-          summary="Log in (sets the session cookie)")
-def login_submit(request: Request, username: str = Form(...), password: str = Form(...)):
-    if not account_exists():
-        return redirect(url_for("setup"))
-    u = verify_login(username, password)
-    if u:
-        request.session["user"] = {"id": u["id"], "username": u["username"]}
-        return redirect(url_for("learn"))
-    flash(request, "Username or password is incorrect.", "error")
-    return render(request, "auth.html", mode="login")
-
-
-@app.get("/logout", name="logout", tags=["Auth"], summary="Log out and clear the session")
-def logout(request: Request):
-    request.session.clear()
-    return redirect(url_for("home"))
 
 
 # ---------- learn ----------
@@ -372,7 +335,9 @@ def learn(request: Request):
         request, "learn.html", active="learn", profile=get_profile(user_id), record=record,
         in_progress=[c for c in courses if c["status"] == "in_progress"],
         completed=[c for c in courses if c["status"] == "completed"],
-        files=catalog_files(), providers=PROVIDERS, kw=llm_kw(request.session),
+        files=catalog_files(), providers=PROVIDERS,
+        provider_models={p: os.getenv(f"{p.upper()}_MODEL", DEFAULT_MODELS[p]) for p in PROVIDERS},
+        kw=llm_kw(request.session),
         form=request.session.pop("learn_form", {}))
 
 
@@ -385,6 +350,7 @@ def generate(request: Request, provider: str = Form(""), model: str = Form(""),
     user_id = uid(request)
     session["provider"] = provider if provider in PROVIDERS else default_provider()
     session["model"] = model.strip() or None
+    session["model_provider"] = session["provider"]
     kw = llm_kw(session)
     studied = studied.strip()
     profile_now, memory_now = get_profile(user_id), memory_summary(user_id)
@@ -573,33 +539,16 @@ def save_profile(request: Request, display_name: str = Form(""), long_goal: str 
     return redirect(url_for("me"))
 
 
-@app.post("/me/password", name="change_password", tags=["Learner"], dependencies=LOGIN,
-          summary="Change the password")
-def change_password(request: Request, old: str = Form(...), new: str = Form(...), confirm: str = Form(...)):
-    if new != confirm:
-        flash(request, "The new passwords do not match.", "error")
-    else:
-        try:
-            update_password(request.session["user"]["username"], old, new, uid(request))
-            flash(request, "Password updated.", "success")
-        except ValueError as exc:
-            flash(request, str(exc), "error")
-    return redirect(url_for("me"))
-
-
 @app.post("/me/erase", name="erase", tags=["Learner"], dependencies=LOGIN,
-          summary="Erase the profile and all learning data (type ERASE and enter the password)")
-def erase(request: Request, confirm_text: str = Form(""), password: str = Form("")):
+          summary="Erase the profile and all learning data (type ERASE to confirm)")
+def erase(request: Request, confirm_text: str = Form("")):
     if confirm_text != "ERASE":
         flash(request, "Type ERASE exactly to confirm.", "error")
-    elif not verify_login(request.session["user"]["username"], password):
-        flash(request, "Password is incorrect.", "error")
-    else:
-        erase_account()
-        request.session.clear()
-        flash(request, "All learner data was erased.", "success")
-        return redirect(url_for("home"))
-    return redirect(url_for("me"))
+        return redirect(url_for("me"))
+    erase_account()
+    request.session.clear()  # a fresh default profile is created automatically on the next page
+    flash(request, "All learner data was erased.", "success")
+    return redirect(url_for("learn"))
 
 
 @app.get("/graph", response_class=HTMLResponse, name="graph", tags=["Learner"],

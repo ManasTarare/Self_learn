@@ -204,12 +204,14 @@ def save_course(user_id, source_module, course):
               json.dumps(course, ensure_ascii=False), now))
         course_id = cur.lastrowid
         concept_ids = []
-        for name in course.get("concepts", []):
+        # LLMs can return JSON null for optional-looking schema arrays; treat it
+        # as empty so saving the course does not fail with "NoneType is not iterable".
+        for name in course.get("concepts") or []:
             cid = _concept_id(db, name)
             if cid:
                 concept_ids.append(cid)
                 db.execute("INSERT OR IGNORE INTO course_concepts VALUES(?,?)", (course_id, cid))
-        for prerequisite in course.get("prerequisites", []):
+        for prerequisite in course.get("prerequisites") or []:
             from_id = _concept_id(db, prerequisite)
             to_id = concept_ids[0] if concept_ids else None
             if from_id and to_id and from_id != to_id:

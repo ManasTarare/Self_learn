@@ -9,10 +9,11 @@ python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
 Copy-Item .env.example .env
-# Add one provider key to .env
+# Add a provider key to .env. For NVIDIA, set NVIDIA_API_KEY and keep the
+# NVIDIA_BASE_URL and NVIDIA_MODEL defaults from .env.example.
 ```
 
-Provider priority for automatic selection is Gemini, then Anthropic, then OpenAI. The provider and model can also be selected in the app.
+Provider priority for automatic selection is Gemini, NVIDIA, Anthropic, then OpenAI. The provider and model can also be selected in the app. NVIDIA uses its OpenAI-compatible endpoint; configure `NVIDIA_API_KEY`, `NVIDIA_BASE_URL` (default `https://integrate.api.nvidia.com/v1`), and `NVIDIA_MODEL` (default `openai/gpt-oss-20b`).
 
 ## Prepare course data
 
@@ -31,12 +32,12 @@ python server.py
 or, with auto-reload while developing:
 
 ```
-uvicorn server:app --host 0.0.0.0 --port 5000 --reload
+uvicorn server:app --host 127.0.0.1 --port 5000 --reload
 ```
 
 Then open http://localhost:5000. Interactive API docs (Swagger UI) are at http://localhost:5000/docs and ReDoc at http://localhost:5000/redoc.
 
-Environment variables: `HOST` (default 0.0.0.0), `PORT` (default 5000), `SECRET_KEY` (session signing key; generated into `.secret_key` if not set), `PX_MODEL` (default model), `PX_RELOAD=1` (auto-reload when using `python server.py`).
+Environment variables: `HOST` (default 0.0.0.0), `PORT` (default 5000), `SECRET_KEY` (session signing key; generated into `.secret_key` if not set), `PX_MODEL` (global model override), provider-specific model variables such as `NVIDIA_MODEL`, and `PX_RELOAD=1` (auto-reload when using `python server.py`).
 
 On first launch, create a local Me profile with a name, username, password, long-term goal, short-term goal, and starting level. The app stores the account and learning data in data/student_memory.db. Passwords are salted and hashed; they are never stored as plain text. The app supports one local learner account. Use Me → Profile → Erase your profile and all learning data to remove it and its learning history.
 
@@ -92,7 +93,7 @@ Generated courses are original learning material grounded in the catalog module;
 | learner_store.py    | SQLite schema, account hashing, profile, course history and learner graph             |
 | pipeline.py         | Retrieval planning, course generation, assignment evaluation and preference inference |
 | retriever.py        | BM25 + sentence-transformer hybrid retrieval                                          |
-| llm.py              | Gemini / Anthropic / OpenAI calls, retries and disk cache                             |
+| llm.py              | Gemini / NVIDIA / Anthropic / OpenAI calls, retries and disk cache                    |
 | convert_mslearn.py  | Microsoft Learn catalog JSON to JSONL snippets                                        |
 | fetch_content.py    | Adds lesson text from a Microsoft Learn repository clone                              |
 | templates/, static/ | Jinja HTML pages and static files                                                     |
