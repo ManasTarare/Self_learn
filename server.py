@@ -40,8 +40,13 @@ from retriever import HybridRetriever  # noqa: E402
 BASE = pathlib.Path(__file__).parent
 DATA_DIR = BASE / "data"
 LEVELS = ["beginner", "intermediate", "advanced"]
-PROVIDERS = ["gemini", "anthropic", "openai"]
-DEFAULT_MODELS = {"gemini": "gemini-3.6-flash", "anthropic": "claude-sonnet-5-5", "openai": "gpt-4o"}
+PROVIDERS = ["gemini", "nvidia", "anthropic", "openai"]
+DEFAULT_MODELS = {
+    "gemini": "gemini-3.6-flash",
+    "nvidia": "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "anthropic": "claude-sonnet-5-5",
+    "openai": "gpt-4o",
+}
 
 app = FastAPI(
     title="Pxplore API",
@@ -79,12 +84,20 @@ def get_retriever(path):
 def default_provider():
     if os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"):
         return "gemini"
-    return "anthropic" if os.getenv("ANTHROPIC_API_KEY") else "openai"
+    if os.getenv("NVIDIA_API_KEY"):
+        return "nvidia"
+    if os.getenv("ANTHROPIC_API_KEY"):
+        return "anthropic"
+    return "openai"
 
 
 def llm_kw(session):
     provider = session.get("provider") or default_provider()
-    model = session.get("model") or os.getenv("PX_MODEL") or DEFAULT_MODELS[provider]
+    # A model selected for another provider (or saved by an older version) must
+    # not be sent to this provider; use its configured default instead.
+    saved_model = session.get("model") if session.get("model_provider") == provider else None
+    model = (saved_model or os.getenv(f"{provider.upper()}_MODEL")
+             or os.getenv("PX_MODEL") or DEFAULT_MODELS[provider])
     return {"provider": provider, "model": model}
 
 
@@ -322,7 +335,9 @@ def learn(request: Request):
         request, "learn.html", active="learn", profile=get_profile(user_id), record=record,
         in_progress=[c for c in courses if c["status"] == "in_progress"],
         completed=[c for c in courses if c["status"] == "completed"],
-        files=catalog_files(), providers=PROVIDERS, kw=llm_kw(request.session),
+        files=catalog_files(), providers=PROVIDERS,
+        provider_models={p: os.getenv(f"{p.upper()}_MODEL", DEFAULT_MODELS[p]) for p in PROVIDERS},
+        kw=llm_kw(request.session),
         form=request.session.pop("learn_form", {}))
 
 
@@ -335,6 +350,7 @@ def generate(request: Request, provider: str = Form(""), model: str = Form(""),
     user_id = uid(request)
     session["provider"] = provider if provider in PROVIDERS else default_provider()
     session["model"] = model.strip() or None
+    session["model_provider"] = session["provider"]
     kw = llm_kw(session)
     studied = studied.strip()
     profile_now, memory_now = get_profile(user_id), memory_summary(user_id)
