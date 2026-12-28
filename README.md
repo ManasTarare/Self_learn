@@ -13,7 +13,7 @@ Copy-Item .env.example .env
 # NVIDIA_BASE_URL and NVIDIA_MODEL defaults from .env.example.
 ```
 
-Provider priority for automatic selection is Gemini, NVIDIA, Anthropic, then OpenAI. The provider and model can also be selected in the app. NVIDIA uses its OpenAI-compatible endpoint; configure `NVIDIA_API_KEY`, `NVIDIA_BASE_URL` (default `https://integrate.api.nvidia.com/v1`), and `NVIDIA_MODEL` (default `openai/gpt-oss-20b`).
+Provider priority for automatic selection is Gemini, NVIDIA, Anthropic, then OpenAI. The provider and model can also be selected in the app. NVIDIA uses its OpenAI-compatible endpoint; configure `NVIDIA_API_KEY`, `NVIDIA_BASE_URL` (default `https://integrate.api.nvidia.com/v1`), and `NVIDIA_MODEL` (default `nvidia/nemotron-3.5-lightning-30b-a3b`).
 
 ## Prepare course data
 

@@ -14,6 +14,7 @@ CACHE = pathlib.Path(".llm_cache")
 CACHE.mkdir(exist_ok=True)
 
 ANTHROPIC_MAX_TOKENS = 8000
+NVIDIA_MAX_TOKENS = 16000
 _LAST_REQUEST_TIME = {}  # track time of last request per provider
 
 
@@ -170,6 +171,11 @@ def _raw_call(messages, model, provider, json_out):
     # NVIDIA NIM exposes chat completions at this endpoint; use the same JSON
     # mode as OpenAI and read the standard choices/message/content response.
     kwargs = {"response_format": {"type": "json_object"}} if json_out else {}
+    if provider == "nvidia":
+        kwargs["max_tokens"] = NVIDIA_MAX_TOKENS
+        if "nemotron" in model:
+            # Without this the model reasons for minutes before it starts writing.
+            kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
     r = _retry(lambda: client.chat.completions.create(model=model, messages=messages, **kwargs))
     if r.choices[0].finish_reason == "length":
         raise TruncatedOutput(f"{provider.title()} stopped at its output limit; try fewer paragraphs.")
@@ -182,13 +188,13 @@ def _raw_call(messages, model, provider, json_out):
 # If every Gemini model is busy, fall back to another provider whose API key is set.
 FALLBACK_PROVIDERS = [
     ("anthropic", "ANTHROPIC_API_KEY", os.getenv("FALLBACK_ANTHROPIC_MODEL", "claude-sonnet-5-5")),
-    ("nvidia", "NVIDIA_API_KEY", os.getenv("FALLBACK_NVIDIA_MODEL", os.getenv("NVIDIA_MODEL", "openai/gpt-oss-20b"))),
+    ("nvidia", "NVIDIA_API_KEY", os.getenv("FALLBACK_NVIDIA_MODEL", os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b"))),
     ("openai", "OPENAI_API_KEY", os.getenv("FALLBACK_OPENAI_MODEL", "gpt-4o")),
 ]
 
 JSON_FORMAT_FALLBACKS = [
     ("gemini", "GEMINI_API_KEY", os.getenv("GEMINI_MODEL", "gemini-3.6-flash")),
-    ("nvidia", "NVIDIA_API_KEY", os.getenv("NVIDIA_MODEL", "openai/gpt-oss-20b")),
+    ("nvidia", "NVIDIA_API_KEY", os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b")),
     ("anthropic", "ANTHROPIC_API_KEY", os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")),
     ("openai", "OPENAI_API_KEY", os.getenv("OPENAI_MODEL", "gpt-4o")),
 ]

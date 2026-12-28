@@ -43,7 +43,7 @@ LEVELS = ["beginner", "intermediate", "advanced"]
 PROVIDERS = ["gemini", "nvidia", "anthropic", "openai"]
 DEFAULT_MODELS = {
     "gemini": "gemini-3.6-flash",
-    "nvidia": "openai/gpt-oss-20b",
+    "nvidia": "nvidia/nemotron-3.5-lightning-30b-a3b",
     "anthropic": "claude-sonnet-5-5",
     "openai": "gpt-4o",
 }
