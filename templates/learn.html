@@ -35,6 +35,6 @@ const modelInput=document.querySelector('input[name="model"]');
 providerSelect.addEventListener('change',()=>{
   modelInput.value=providerSelect.selectedOptions[0].dataset.model;
 });
-document.getElementById('genform').addEventListener('submit',()=>{const b=document.getElementById('genbtn');b.disabled=true;b.textContent='Choosing a module and creating your course… (can take a minute)'})
+document.getElementById('genform').addEventListener('submit',()=>{const b=document.getElementById('genbtn');b.disabled=true;b.textContent='Choosing a module and creating your course… (can take a few minutes)'})
 </script>
 {% endblock %}

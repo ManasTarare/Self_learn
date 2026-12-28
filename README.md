@@ -41,6 +41,12 @@ Environment variables: `HOST` (default 0.0.0.0), `PORT` (default 5000), `SECRET_
 
 On first launch, create a local Me profile with a name, username, password, long-term goal, short-term goal, and starting level. The app stores the account and learning data in data/student_memory.db. Passwords are salted and hashed; they are never stored as plain text. The app supports one local learner account. Use Me → Profile → Erase your profile and all learning data to remove it and its learning history.
 
+## Course size
+
+The app chooses the number of lessons (3 to 10) and quiz questions (5 to 15) by itself. From what you type under "What have you studied recently", the LLM works out the subject, chapters and hours, and the trained model in the separate `course-recommendation-api` app predicts the counts. Lessons are the predicted videos plus readings, and each predicted quiz counts as 5 questions. Each course has one assignment.
+
+Start that app first. Set `RECOMMENDER_URL` in `.env` if it is not at `http://127.0.0.1:8002`. If it is not running, courses have 4 to 6 lessons and 5 questions.
+
 ## API endpoints
 
 | Method | Endpoint | Login needed | Purpose |

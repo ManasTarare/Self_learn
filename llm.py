@@ -15,6 +15,8 @@ CACHE.mkdir(exist_ok=True)
 
 ANTHROPIC_MAX_TOKENS = 8000
 NVIDIA_MAX_TOKENS = 16000
+NVIDIA_STALL_SECONDS = 60    # give up on an answer when nothing arrives for this long
+NVIDIA_ANSWER_SECONDS = 240  # or when one answer takes longer than this in total
 _LAST_REQUEST_TIME = {}  # track time of last request per provider
 
 
@@ -95,6 +97,45 @@ def _gemini_generate(client, model, user, cfg, passes=2):
     raise last
 
 
+def _nvidia_stream(client, model, messages, kwargs, tries=2):
+    """Receive the answer as it is written, and ask again if it stalls.
+
+    Long courses take over a minute. Waiting silently for the whole answer could hang for many minutes.
+    """
+    from openai import APIConnectionError, APIError
+
+    def once():
+        started, parts, finish = time.time(), [], None
+        with client.chat.completions.create(model=model, messages=messages, stream=True, **kwargs) as stream:
+            for chunk in stream:
+                if chunk.choices:
+                    parts.append(chunk.choices[0].delta.content or "")
+                    finish = chunk.choices[0].finish_reason or finish
+                if time.time() - started > NVIDIA_ANSWER_SECONDS:
+                    raise TimeoutError("the answer took too long")
+        if finish == "length":
+            raise TruncatedOutput("Nvidia stopped at its output limit; try a shorter course.")
+        answer = "".join(parts)
+        if not finish or not answer.strip():
+            raise TimeoutError("the answer was cut off" if answer.strip() else "the answer was empty")
+        return answer
+
+    for attempt in range(tries):
+        try:
+            return _retry(once)
+        except Exception as exc:
+            # httpx/httpcore errors can surface directly while reading a stream.
+            stalled = (isinstance(exc, (TimeoutError, APIConnectionError))
+                       or type(exc).__module__.split(".")[0] in ("httpx", "httpcore", "httpx2", "httpcore2")
+                       or (isinstance(exc, APIError) and getattr(exc, "status_code", None) is None))
+            if not stalled:
+                raise
+            print(f"[llm] NVIDIA answer stalled ({type(exc).__name__}: {str(exc)[:100]}), "
+                  f"attempt {attempt + 1}/{tries}")
+            if attempt == tries - 1:
+                raise RuntimeError("NVIDIA stopped responding. Please try again in a minute.") from exc
+
+
 def _raw_call(messages, model, provider, json_out):
     """One uncached API call. Returns the raw text."""
     _throttle(provider)
@@ -160,7 +201,7 @@ def _raw_call(messages, model, provider, json_out):
         if not api_key:
             raise RuntimeError("NVIDIA API key is missing; set NVIDIA_API_KEY in your environment or .env file.")
         base_url = os.getenv("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1").rstrip("/")
-        client = OpenAI(api_key=api_key, base_url=base_url)
+        client = OpenAI(api_key=api_key, base_url=base_url, timeout=NVIDIA_STALL_SECONDS, max_retries=0)
     else:
         from openai import OpenAI
         api_key = os.getenv("OPENAI_API_KEY")
@@ -176,6 +217,8 @@ def _raw_call(messages, model, provider, json_out):
         if "nemotron" in model:
             # Without this the model reasons for minutes before it starts writing.
             kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
+    if provider == "nvidia":
+        return _nvidia_stream(client, model, messages, kwargs)
     r = _retry(lambda: client.chat.completions.create(model=model, messages=messages, **kwargs))
     if r.choices[0].finish_reason == "length":
         raise TruncatedOutput(f"{provider.title()} stopped at its output limit; try fewer paragraphs.")

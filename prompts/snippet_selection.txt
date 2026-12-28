@@ -11,6 +11,7 @@ Compare every candidate against the learner's profile and pick the one that fits
 4. Practical fit: the length and style of the module should suit the learner's stated preferences. This is a tie-breaker, not a reason to pick an off-topic module.
 
 Rules:
+- If just_studied is filled in, it is the learner's own request and decides the topic: prefer a module that teaches that topic or is its direct next step. Use the goals to choose between modules that fit it.
 - Choose only from the candidates provided. Copy the id exactly as given.
 - Write the reason in English, 2 to 3 sentences, referring to specific details of the learner and of the module.
 
