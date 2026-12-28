@@ -16,7 +16,7 @@ CACHE.mkdir(exist_ok=True)
 ANTHROPIC_MAX_TOKENS = 8000
 NVIDIA_MAX_TOKENS = 16000
 NVIDIA_STALL_SECONDS = 60    # give up on an answer when nothing arrives for this long
-NVIDIA_ANSWER_SECONDS = 240  # or when one answer takes longer than this in total
+NVIDIA_ANSWER_SECONDS = 300  # or when one answer takes longer than this; NVIDIA is slow at busy times
 _LAST_REQUEST_TIME = {}  # track time of last request per provider
 
 
@@ -97,6 +97,15 @@ def _gemini_generate(client, model, user, cfg, passes=2):
     raise last
 
 
+def _runaway(text):
+    """True when the model is stuck: endless blank space, or the same text over and over."""
+    if len(text) < 1200:
+        return False
+    if not text[-300:].strip():
+        return True
+    return text[-3000:].count(text[-80:]) >= 6
+
+
 def _nvidia_stream(client, model, messages, kwargs, tries=2):
     """Receive the answer as it is written, and ask again if it stalls.
 
@@ -105,14 +114,20 @@ def _nvidia_stream(client, model, messages, kwargs, tries=2):
     from openai import APIConnectionError, APIError
 
     def once():
-        started, parts, finish = time.time(), [], None
+        started, parts, finish, checked = time.time(), [], None, time.time()
         with client.chat.completions.create(model=model, messages=messages, stream=True, **kwargs) as stream:
             for chunk in stream:
                 if chunk.choices:
                     parts.append(chunk.choices[0].delta.content or "")
                     finish = chunk.choices[0].finish_reason or finish
-                if time.time() - started > NVIDIA_ANSWER_SECONDS:
-                    raise TimeoutError("the answer took too long")
+                now = time.time()
+                if now - checked < 1:
+                    continue
+                checked = now
+                if _runaway("".join(parts)):
+                    raise TimeoutError("the model was stuck repeating itself")
+                if now - started > NVIDIA_ANSWER_SECONDS:
+                    raise TimeoutError(f"the answer took too long, ending {''.join(parts)[-80:]!r}")
         if finish == "length":
             raise TruncatedOutput("Nvidia stopped at its output limit; try a shorter course.")
         answer = "".join(parts)
@@ -130,7 +145,7 @@ def _nvidia_stream(client, model, messages, kwargs, tries=2):
                        or (isinstance(exc, APIError) and getattr(exc, "status_code", None) is None))
             if not stalled:
                 raise
-            print(f"[llm] NVIDIA answer stalled ({type(exc).__name__}: {str(exc)[:100]}), "
+            print(f"[llm] NVIDIA answer stalled ({type(exc).__name__}: {str(exc)[:200]}), "
                   f"attempt {attempt + 1}/{tries}")
             if attempt == tries - 1:
                 raise RuntimeError("NVIDIA stopped responding. Please try again in a minute.") from exc
