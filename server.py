@@ -34,7 +34,10 @@ from learner_store import (  # noqa: E402
     get_learning_record, get_profile, init_db, memory_summary, record_assessment,
     save_course, set_learning_style, update_profile,
 )
-from pipeline import generate_course, grade_assignment, infer_learning_style, plan  # noqa: E402
+from pipeline import (  # noqa: E402
+    course_counts, course_size, generate_course, grade_assignment, infer_learning_style, plan,
+)
+from recommender import RecommenderError, suggest_counts  # noqa: E402
 from retriever import HybridRetriever  # noqa: E402
 
 BASE = pathlib.Path(__file__).parent
@@ -388,11 +391,26 @@ def generate(request: Request, provider: str = Form(""), model: str = Form(""),
         if selected_id not in by_id:
             raise ValueError("The model selected a module outside the catalog.")
         snippet = by_id[selected_id]
-        generated = generate_course(snippet, memory_now, choice["reason"], **kw)
+        lessons = questions = None  # None means the standard size
+        try:
+            focus = studied or profile_now["short_term_goal"] or profile_now["long_term_goal"]
+            size = course_size(profile_now["level"], focus, **kw)
+            lessons, questions = suggest_counts(profile_now["level"], size)
+        except RecommenderError as exc:
+            flash(request, f"Used the standard course size because {exc}.", "info")
+        generated = generate_course(snippet, memory_now, choice["reason"],
+                                    lessons=lessons, questions=questions, **kw)
         generated["recommendation_reason"] = choice["reason"]
         course_id = save_course(user_id, snippet, generated)
         add_learning_note(user_id, studied)
         flash(request, f"Recommended module: {snippet['title']}. Your course is ready.", "success")
+        if lessons:
+            got_lessons, got_questions = course_counts(generated)
+            flash(request, f"Course size chosen by your model: {got_lessons} lessons and "
+                           f"{got_questions} quiz questions."
+                  if (got_lessons, got_questions) == (lessons, questions) else
+                  f"Your model chose {lessons} lessons and {questions} quiz questions, "
+                  f"but the AI wrote {got_lessons} and {got_questions}.", "info")
         return redirect(url_for("course", cid=course_id))
     except Exception as exc:
         flash(request, f"Could not generate your course: {exc}", "error")

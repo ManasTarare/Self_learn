@@ -4,6 +4,7 @@ import pathlib
 import re
 
 from llm import call
+from recommender import CATEGORIES
 from retriever import HybridRetriever
 
 P = pathlib.Path(__file__).parent / "prompts"
@@ -33,28 +34,101 @@ def build_query(student_profile: dict, history_text: str) -> str:
     return f"{goals}. {memory_topics}. {history_text}".strip()
 
 
+def course_size(level, focus, **kw):
+    """Work out the subject, chapters and hours that suit what the learner typed."""
+    return call([{"role": "system", "content": fill(rd("course_size.txt"), subjects="; ".join(CATEGORIES)) + SAFETY},
+                 {"role": "user", "content": json.dumps({"level": level, "focus": focus}, ensure_ascii=False)}],
+                json_out=True, **kw)
+
+
+FILLER = set("""a about after again all also am an and any are as at basic basics be been before beginner but by can
+complete completed could course courses did do done entire everything explain finish finished focus for from full get
+had have help how i i'm i've if in intro into introduction is it its just know learn learned learning learnt like
+me module more my need next now of on only or please really recent recently show so some start started studied study
+studying teach than that the then there these this to today topic topics understand up us using want wanted was we
+were what when where which will with work would write you""".split())
+
+
+def topic_words(text) -> str:
+    """The words that name a topic, without filler such as "I finished a course on"."""
+    words = re.findall(r"[^\W_][\w+#.'-]*", str(text or "").lower())
+    kept = [w.rstrip(".'-") for w in words if w.rstrip(".'-") not in FILLER]
+    # "learning" is filler in "I am learning SQL" but part of the topic in "machine learning".
+    joined = " ".join(kept)
+    for phrase in ("machine learning", "deep learning", "reinforcement learning"):
+        if phrase in str(text or "").lower():
+            joined += f" {phrase}"
+    return joined.strip()
+
+
 def plan(retriever, student_profile, history_text, current_id=None, **kw):
-    cands = retriever.search(build_query(student_profile, history_text), exclude_id=current_id,
+    # What the learner typed decides the topic. Their goals and history still reach the LLM, but in
+    # the keyword search they would drown out a short request.
+    query = topic_words(student_profile.get("just_studied")) or build_query(student_profile, history_text)
+    cands = retriever.search(query, exclude_id=current_id,
                             exclude_ids=student_profile.get("exclude_module_ids", []))
     shown = [{k: c["metadata"][k] for k in LLM_FIELDS} for c in cands]
     user = ("### learner_profile_and_memory\n"
             + json.dumps(student_profile, ensure_ascii=False, indent=2)
             + "\n\n### candidates\n"
             + json.dumps(shown, ensure_ascii=False, indent=2))
-    choice = call([{"role": "system", "content": rd("snippet_selection.txt") + SAFETY},
-                   {"role": "user", "content": user}], json_out=True, **kw)
-    try:
-        sel_id = choice["selected_candidate"]["id"]
-        choice["reason"]
-    except (KeyError, TypeError):
-        raise ValueError(f"LLM answer is missing selected_candidate.id or reason: {choice!r}")
-    if sel_id not in {c["id"] for c in shown}:
+    ids = {c["id"] for c in shown}
+    ids_by_title = {c["title"].strip().lower(): c["id"] for c in shown}
+    note = ""
+    for attempt in range(2):
+        choice = call([{"role": "system", "content": rd("snippet_selection.txt") + note + SAFETY},
+                       {"role": "user", "content": user}], json_out=True, **kw)
+        try:
+            selected = choice["selected_candidate"]
+            sel_id = selected["id"]
+            choice["reason"]
+        except (KeyError, TypeError):
+            raise ValueError(f"LLM answer is missing selected_candidate.id or reason: {choice!r}")
+        if sel_id not in ids:  # the LLM sometimes miscopies an id but gets the title right
+            sel_id = ids_by_title.get(str(selected.get("title", "")).strip().lower(), sel_id)
+            selected["id"] = sel_id
+        if sel_id in ids:
+            break
+        note = f"\n\nA previous answer used the id {sel_id!r}, which is not a candidate. Copy an id from the list exactly."
+    else:
         raise ValueError(f"LLM picked {sel_id!r}, which was not among the candidates it was shown")
     return cands, choice
 
 
-def generate_course(snippet, learner_memory, recommendation_reason, **kw):
-    """Generate a self-contained course grounded in the selected catalog module."""
+def _generate_once(source, learner_memory, reason, lessons, questions, note="", **kw):
+    prompt = fill(rd("course_generation.txt"),
+                  lesson_count=f"exactly {lessons}" if lessons else "4 to 6",
+                  question_count=f"exactly {questions}" if questions else "5")
+    result = call([
+        {"role": "system", "content": prompt + note + SAFETY},
+        {"role": "user", "content": json.dumps({
+            "source_module": source,
+            "learner_memory": learner_memory,
+            "recommendation_reason": reason,
+            "required_counts": {"lessons": lessons or "4 to 6", "quiz_questions": questions or 5,
+                                **({"lesson_title_numbering": f"1. to {lessons}."} if lessons else {})},
+        }, ensure_ascii=False)},
+    ], json_out=True, **kw)
+    if not isinstance(result, dict) or not isinstance(result.get("lessons"), list):
+        raise ValueError("Generated course is missing its lesson list.")
+    for key in ("title", "level", "concepts", "objectives", "quiz", "assignment"):
+        if key not in result:
+            raise ValueError(f"Generated course is missing {key!r}.")
+    return result
+
+
+def course_counts(course):
+    """Return (lessons, quiz questions) actually present in a generated course."""
+    quiz = course.get("quiz")
+    questions = quiz.get("questions") if isinstance(quiz, dict) else None
+    return len(course["lessons"]), len(questions or [])
+
+
+def generate_course(snippet, learner_memory, recommendation_reason, lessons=None, questions=None, **kw):
+    """Generate a self-contained course grounded in the selected catalog module.
+
+    lessons / questions: exact counts to ask for, or None for the defaults (4 to 6 lessons, 5 questions).
+    """
     source = {
         "id": snippet["id"], "title": snippet["title"],
         "description": snippet["description"], "duration_min": snippet["duration_min"],
@@ -64,19 +138,27 @@ def generate_course(snippet, learner_memory, recommendation_reason, **kw):
                   for u in snippet.get("units", [])],
         "lesson_text_excerpt": (snippet.get("text") or "")[:5000],
     }
-    result = call([
-        {"role": "system", "content": rd("course_generation.txt") + SAFETY},
-        {"role": "user", "content": json.dumps({
-            "source_module": source,
-            "learner_memory": learner_memory,
-            "recommendation_reason": recommendation_reason,
-        }, ensure_ascii=False)},
-    ], json_out=True, **kw)
-    if not isinstance(result, dict) or not isinstance(result.get("lessons"), list):
-        raise ValueError("Generated course is missing its lesson list.")
-    for key in ("title", "level", "concepts", "objectives", "quiz", "assignment"):
-        if key not in result:
-            raise ValueError(f"Generated course is missing {key!r}.")
+    args = (source, learner_memory, recommendation_reason, lessons, questions)
+
+    def miss(course):
+        got_lessons, got_questions = course_counts(course)
+        # Extra questions are trimmed below, so only too few counts as a miss.
+        return (abs(got_lessons - lessons) if lessons else 0) + (max(0, questions - got_questions) if questions else 0)
+
+    result = _generate_once(*args, **kw)
+    if miss(result) > 1:  # being one off is not worth writing the whole course again
+        got_lessons, got_questions = course_counts(result)
+        note = (f"\n\nA previous attempt had {got_lessons} lessons and {got_questions} quiz questions. "
+                "Count them before answering and match the required numbers exactly.")
+        try:
+            result = min(result, _generate_once(*args, note=note, **kw), key=miss)
+        except Exception as exc:  # the first course is still usable
+            print(f"[pipeline] count retry failed: {exc}")
+    for lesson in result["lessons"]:  # the course page adds its own numbers
+        if isinstance(lesson, dict) and lesson.get("title"):
+            lesson["title"] = re.sub(r"^\s*(?:lesson\s+)?\d{1,2}\s*[.:)]\s+", "", str(lesson["title"]), flags=re.I)
+    if questions and course_counts(result)[1] > questions:
+        result["quiz"]["questions"] = result["quiz"]["questions"][:questions]
     return result
 
 
